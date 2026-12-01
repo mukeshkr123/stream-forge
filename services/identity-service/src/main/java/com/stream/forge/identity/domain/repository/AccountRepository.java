@@ -12,6 +12,9 @@ public interface AccountRepository {
 
   Optional<Account> findByEmail(EmailAddress email);
 
+  /**
+   * Locks the account for the duration of the caller's active write transaction.
+   */
   Optional<Account> findByIdForUpdate(AccountId id);
 
   Account create(Account account, String encodedCredential);

@@ -15,23 +15,20 @@ import com.stream.forge.identity.domain.model.Account;
 import com.stream.forge.identity.domain.model.AccountStatus;
 import com.stream.forge.identity.domain.valueobject.AccountId;
 import com.stream.forge.identity.domain.valueobject.EmailAddress;
-import com.stream.forge.identity.domain.valueobject.ProfileName;
 
 class AccountTest {
 
   private static final Instant CREATED_AT = Instant.parse("2026-01-01T00:00:00Z");
   private static final EmailAddress EMAIL = new EmailAddress("viewer@example.com");
-  private static final ProfileName PROFILE_NAME = new ProfileName("Viewer");
   private static final AccountId ACCOUNT_ID =
       new AccountId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
 
   @Test
   void shouldCreateActiveAccountWithAnIdAndNoStoredVersion() {
-    Account account = Account.create(EMAIL, PROFILE_NAME, CREATED_AT);
+    Account account = Account.create(EMAIL, CREATED_AT);
 
     assertNotNull(account.getAccountId());
     assertEquals(EMAIL, account.getEmailAddress());
-    assertEquals(PROFILE_NAME, account.getProfileName());
     assertEquals(AccountStatus.ACTIVE, account.getStatus());
     assertEquals(CREATED_AT, account.getCreatedAt());
     assertEquals(CREATED_AT, account.getUpdatedAt());
@@ -41,12 +38,11 @@ class AccountTest {
   @Test
   void shouldRestoreStoredAccountState() {
     Instant updatedAt = CREATED_AT.plusSeconds(60);
-    Account account = Account.rehydrate(ACCOUNT_ID, EMAIL, PROFILE_NAME,
+    Account account = Account.rehydrate(ACCOUNT_ID, EMAIL,
         AccountStatus.SUSPENDED, CREATED_AT, updatedAt, 3L);
 
     assertEquals(ACCOUNT_ID, account.getAccountId());
     assertEquals(EMAIL, account.getEmailAddress());
-    assertEquals(PROFILE_NAME, account.getProfileName());
     assertEquals(AccountStatus.SUSPENDED, account.getStatus());
     assertEquals(CREATED_AT, account.getCreatedAt());
     assertEquals(updatedAt, account.getUpdatedAt());
@@ -55,28 +51,43 @@ class AccountTest {
 
   @Test
   void shouldUpdateTimestampForEachStatusChange() {
-    Account account = Account.create(EMAIL, PROFILE_NAME, CREATED_AT);
+    Account account = Account.create(EMAIL, CREATED_AT);
     Instant suspendedAt = CREATED_AT.plusSeconds(60);
-    Instant deactivatedAt = suspendedAt.plusSeconds(60);
-    Instant activatedAt = deactivatedAt.plusSeconds(60);
+    Instant activatedAt = suspendedAt.plusSeconds(60);
+    Instant deactivatedAt = activatedAt.plusSeconds(60);
 
     account.suspend(suspendedAt);
     assertEquals(AccountStatus.SUSPENDED, account.getStatus());
     assertEquals(suspendedAt, account.getUpdatedAt());
 
-    account.deactivate(deactivatedAt);
-    assertEquals(AccountStatus.DEACTIVATED, account.getStatus());
-    assertEquals(deactivatedAt, account.getUpdatedAt());
-
     account.activate(activatedAt);
     assertEquals(AccountStatus.ACTIVE, account.getStatus());
     assertEquals(activatedAt, account.getUpdatedAt());
+
+    account.deactivate(deactivatedAt);
+    assertEquals(AccountStatus.DEACTIVATED, account.getStatus());
+    assertEquals(deactivatedAt, account.getUpdatedAt());
     assertEquals(CREATED_AT, account.getCreatedAt());
   }
 
   @Test
+  void shouldRejectTransitionsOutOfDeactivatedStatus() {
+    Account account = Account.create(EMAIL, CREATED_AT);
+    Instant deactivatedAt = CREATED_AT.plusSeconds(60);
+    Instant later = deactivatedAt.plusSeconds(60);
+    account.deactivate(deactivatedAt);
+
+    assertThrows(IllegalStateException.class, () -> account.activate(later));
+    assertThrows(IllegalStateException.class, () -> account.suspend(later));
+    account.deactivate(later);
+
+    assertEquals(AccountStatus.DEACTIVATED, account.getStatus());
+    assertEquals(deactivatedAt, account.getUpdatedAt());
+  }
+
+  @Test
   void shouldKeepTimestampWhenStatusIsAlreadySet() {
-    Account account = Account.create(EMAIL, PROFILE_NAME, CREATED_AT);
+    Account account = Account.create(EMAIL, CREATED_AT);
 
     account.activate(CREATED_AT.plusSeconds(60));
 
@@ -85,7 +96,7 @@ class AccountTest {
 
   @Test
   void shouldRejectStatusChangeWithoutATimestamp() {
-    Account account = Account.create(EMAIL, PROFILE_NAME, CREATED_AT);
+    Account account = Account.create(EMAIL, CREATED_AT);
 
     assertThrows(NullPointerException.class, () -> account.suspend(null));
     assertEquals(AccountStatus.ACTIVE, account.getStatus());
@@ -94,13 +105,13 @@ class AccountTest {
 
   @Test
   void shouldCompareAccountsById() {
-    Account first = Account.rehydrate(ACCOUNT_ID, EMAIL, PROFILE_NAME,
+    Account first = Account.rehydrate(ACCOUNT_ID, EMAIL,
         AccountStatus.ACTIVE, CREATED_AT, CREATED_AT, 1L);
-    Account sameId = Account.rehydrate(ACCOUNT_ID, EMAIL, PROFILE_NAME,
+    Account sameId = Account.rehydrate(ACCOUNT_ID, EMAIL,
         AccountStatus.SUSPENDED, CREATED_AT, CREATED_AT.plusSeconds(60), 2L);
     AccountId differentId =
         new AccountId(UUID.fromString("00000000-0000-0000-0000-000000000002"));
-    Account differentAccount = Account.rehydrate(differentId, EMAIL, PROFILE_NAME,
+    Account differentAccount = Account.rehydrate(differentId, EMAIL,
         AccountStatus.ACTIVE, CREATED_AT, CREATED_AT, 1L);
 
     assertEquals(first, sameId);
