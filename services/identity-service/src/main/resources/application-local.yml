@@ -1,0 +1,16 @@
+spring:
+  datasource:
+    url: ${IDENTITY_DB_URL}
+    username: ${IDENTITY_DB_USER}
+    password: ${IDENTITY_DB_PASSWORD}
+
+    hikari:
+      pool-name: identity-pool
+      maximum-pool-size: 5
+      minimum-idle: 2
+      connection-timeout: 5000
+
+  flyway:
+    url: ${IDENTITY_DB_URL}
+    user: ${IDENTITY_MIGRATION_USER}
+    password: ${IDENTITY_MIGRATION_PASSWORD}
