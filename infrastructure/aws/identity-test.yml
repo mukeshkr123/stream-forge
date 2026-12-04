@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: On-demand Identity Service test tasks with a public HTTPS health check
+Description: On-demand Identity Service test tasks with public HTTPS routes
 
 Parameters:
   VpcId:
@@ -91,6 +91,36 @@ Resources:
       RouteKey: GET /actuator/health
       AuthorizationType: NONE
       Target: !Sub integrations/${HealthIntegration}
+
+  AuthIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HealthApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: POST
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref HealthVpcLink
+      IntegrationUri: !GetAtt HealthDiscoveryService.Arn
+      PayloadFormatVersion: '1.0'
+      TimeoutInMillis: 10000
+      RequestParameters:
+        'overwrite:path': '$request.path'
+
+  RegisterRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HealthApi
+      RouteKey: POST /api/v1/auth/register
+      AuthorizationType: NONE
+      Target: !Sub integrations/${AuthIntegration}
+
+  LoginRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HealthApi
+      RouteKey: POST /api/v1/auth/login
+      AuthorizationType: NONE
+      Target: !Sub integrations/${AuthIntegration}
 
   HealthStage:
     Type: AWS::ApiGatewayV2::Stage
