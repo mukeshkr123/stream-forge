@@ -1,9 +1,11 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: On-demand Identity Service test tasks with no inbound access
+Description: On-demand Identity Service test tasks with a public HTTPS health check
 
 Parameters:
   VpcId:
     Type: AWS::EC2::VPC::Id
+  VpcLinkSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
   GitHubSubject:
     Type: String
     Description: Immutable OIDC subject for the repository's master branch
@@ -20,8 +22,163 @@ Resources:
   SecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Outbound internet access for Identity Service test tasks
+      GroupDescription: Network access for Identity Service test tasks
       VpcId: !Ref VpcId
+
+  HealthLinkSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: API Gateway egress to the Identity Service health port
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 8081
+          ToPort: 8081
+          DestinationSecurityGroupId: !GetAtt SecurityGroup.GroupId
+
+  HealthIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt SecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 8081
+      ToPort: 8081
+      SourceSecurityGroupId: !GetAtt HealthLinkSecurityGroup.GroupId
+
+  HealthNamespace:
+    Type: AWS::ServiceDiscovery::HttpNamespace
+    Properties:
+      Name: stream-forge-test
+
+  HealthDiscoveryService:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: identity-health
+      NamespaceId: !Ref HealthNamespace
+      Type: HTTP
+
+  HealthApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: stream-forge-test-identity-health
+      ProtocolType: HTTP
+
+  HealthVpcLink:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name: stream-forge-test-identity-health
+      SubnetIds: !Ref VpcLinkSubnets
+      SecurityGroupIds: [!GetAtt HealthLinkSecurityGroup.GroupId]
+
+  HealthIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HealthApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: GET
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref HealthVpcLink
+      IntegrationUri: !GetAtt HealthDiscoveryService.Arn
+      PayloadFormatVersion: '1.0'
+      TimeoutInMillis: 5000
+      RequestParameters:
+        'overwrite:path': '$request.path'
+
+  HealthRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HealthApi
+      RouteKey: GET /actuator/health
+      AuthorizationType: NONE
+      Target: !Sub integrations/${HealthIntegration}
+
+  HealthStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HealthApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 3
+        ThrottlingRateLimit: 1
+
+  DiscoveryCleanupLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/stream-forge-test-identity-discovery-cleanup
+      RetentionInDays: 3
+
+  DiscoveryCleanupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RemoveStoppedTaskFromDiscovery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: servicediscovery:DeregisterInstance
+                Resource: !GetAtt HealthDiscoveryService.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt DiscoveryCleanupLogGroup.Arn
+
+  DiscoveryCleanup:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: stream-forge-test-identity-discovery-cleanup
+      Role: !GetAtt DiscoveryCleanupRole.Arn
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 15
+      Environment:
+        Variables:
+          DISCOVERY_SERVICE_ID: !GetAtt HealthDiscoveryService.Id
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+
+          discovery = boto3.client("servicediscovery")
+
+          def handler(event, context):
+              task_id = event["detail"]["taskArn"].rsplit("/", 1)[1]
+              try:
+                  discovery.deregister_instance(ServiceId=os.environ["DISCOVERY_SERVICE_ID"], InstanceId=task_id)
+              except discovery.exceptions.InstanceNotFound:
+                  print(f"Task {task_id} was already absent from Cloud Map")
+              else:
+                  print(f"Requested Cloud Map cleanup for stopped task {task_id}")
+
+  StoppedTaskRule:
+    Type: AWS::Events::Rule
+    Properties:
+      EventPattern:
+        source: [aws.ecs]
+        detail-type: [ECS Task State Change]
+        detail:
+          clusterArn: [!GetAtt Cluster.Arn]
+          lastStatus: [STOPPED]
+          taskDefinitionArn:
+            - prefix: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/stream-forge-identity-test:'
+      Targets:
+        - Id: DiscoveryCleanup
+          Arn: !GetAtt DiscoveryCleanup.Arn
+
+  AllowStoppedTaskCleanup:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DiscoveryCleanup
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt StoppedTaskRule.Arn
 
   LogGroup:
     Type: AWS::Logs::LogGroup
@@ -128,6 +285,9 @@ Resources:
                 Action: [ecs:DescribeTasks, ecs:StopTask]
                 Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*
               - Effect: Allow
+                Action: servicediscovery:RegisterInstance
+                Resource: !GetAtt HealthDiscoveryService.Arn
+              - Effect: Allow
                 Action: iam:PassRole
                 Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
                 Condition:
@@ -147,3 +307,7 @@ Outputs:
     Value: !GetAtt GitHubRole.Arn
   LogGroupName:
     Value: !Ref LogGroup
+  HealthDiscoveryServiceId:
+    Value: !GetAtt HealthDiscoveryService.Id
+  HealthUrl:
+    Value: !Sub '${HealthApi.ApiEndpoint}/actuator/health'

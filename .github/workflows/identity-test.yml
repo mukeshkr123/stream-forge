@@ -37,6 +37,8 @@ jobs:
           ECS_TEST_CONFIG: ${{ vars.ECS_TEST_CONFIG }}
         run: |
           cluster=$(jq -er '.cluster' <<< "$ECS_TEST_CONFIG")
+          health_url=$(jq -er '.healthUrl' <<< "$ECS_TEST_CONFIG")
+          discovery_service=$(jq -er '.discoveryServiceId' <<< "$ECS_TEST_CONFIG")
           active=$(aws ecs list-tasks --cluster "$cluster" --desired-status RUNNING --output json)
           mapfile -t tasks < <(jq -r '.taskArns[]' <<< "$active")
 
@@ -49,7 +51,8 @@ jobs:
           fi
 
           if (( ${#tasks[@]} != 0 )); then
-            printf 'A test task already exists.\n\n%s\n' "${tasks[0]}" >> "$GITHUB_STEP_SUMMARY"
+            printf 'A test task already exists.\n\n%s\n\n[Health endpoint](%s)\n' \
+              "${tasks[0]}" "$health_url" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -64,6 +67,8 @@ jobs:
             exit 1
           fi
 
+          trap 'aws ecs stop-task --cluster "$cluster" --task "$task" --reason "Test task did not become ready" >/dev/null' EXIT
+
           for ((attempt = 1; attempt <= 30; attempt++)); do
             status=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)
             if [[ $(jq -r '.lastStatus' <<< "$status") == STOPPED ]]; then
@@ -72,16 +77,34 @@ jobs:
             fi
             if jq -e '.healthStatus == "HEALTHY" and any(.containers[].managedAgents[]?;
               .name == "ExecuteCommandAgent" and .lastStatus == "RUNNING")' <<< "$status" >/dev/null; then
-              {
-                printf 'Healthy test task %s (automatically stops after one hour).\n\n' "$task"
-                printf '~~~sh\naws ecs execute-command --profile personal01 --region %s --cluster %s --task %s --container identity-service --interactive --command /bin/bash\n~~~\n' \
-                  "$AWS_REGION" "$cluster" "$task"
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+              private_ip=$(jq -er '.containers[] | select(.name == "identity-service") |
+                .networkInterfaces[0].privateIpv4Address' <<< "$status")
+              break
             fi
             sleep 8
           done
 
-          aws ecs stop-task --cluster "$cluster" --task "$task" --reason 'Test task did not become ready' >/dev/null
-          echo 'The test task did not become healthy with ECS Exec ready.' >&2
+          if [[ -z "${private_ip:-}" ]]; then
+            echo 'The test task did not become healthy with ECS Exec ready.' >&2
+            exit 1
+          fi
+
+          aws servicediscovery register-instance --service-id "$discovery_service" --instance-id "${task##*/}" \
+            --creator-request-id "${task##*/}" --attributes "AWS_INSTANCE_IPV4=$private_ip,AWS_INSTANCE_PORT=8081"
+
+          for ((attempt = 1; attempt <= 15; attempt++)); do
+            if curl --fail --silent --max-time 6 "$health_url" | jq -e '.status == "UP"' >/dev/null; then
+              {
+                printf 'Healthy test task %s (automatically stops after one hour).\n\n' "$task"
+                printf '[HTTPS health endpoint](%s) returned UP.\n\n' "$health_url"
+                printf '~~~sh\naws ecs execute-command --profile personal01 --region %s --cluster %s --task %s --container identity-service --interactive --command /bin/bash\n~~~\n' \
+                  "$AWS_REGION" "$cluster" "$task"
+              } >> "$GITHUB_STEP_SUMMARY"
+              trap - EXIT
+              exit 0
+            fi
+            sleep 3
+          done
+
+          echo 'The public health endpoint did not return UP.' >&2
           exit 1

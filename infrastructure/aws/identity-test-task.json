@@ -11,7 +11,11 @@
       "essential": true,
       "entryPoint": ["timeout", "--kill-after=30s", "60m", "java", "-jar", "/app/app.jar"],
       "linuxParameters": {"initProcessEnabled": true},
-      "environment": [{"name": "SPRING_PROFILES_ACTIVE", "value": "local"}],
+      "portMappings": [{"containerPort": 8081}],
+      "environment": [
+        {"name": "SPRING_PROFILES_ACTIVE", "value": "local"},
+        {"name": "SERVER_ADDRESS", "value": "0.0.0.0"}
+      ],
       "secrets": [
         {"name": "IDENTITY_DB_URL", "valueFrom": "/stream-forge/test/identity/IDENTITY_DB_URL"},
         {"name": "IDENTITY_DB_USER", "valueFrom": "/stream-forge/test/identity/IDENTITY_DB_USER"},

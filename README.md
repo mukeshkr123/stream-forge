@@ -6,9 +6,9 @@ GitHub Actions runs `./mvnw --batch-mode --no-transfer-progress verify` with Jav
 
 ### On-demand AWS test environment
 
-After publishing an image, CI registers an ECS task definition pinned to the ECR image digest. In GitHub Actions, run **Identity Service test environment** on `master` and select **start** to launch the latest registered release. GitHub displays the ECS Exec command when the task is healthy. Select **stop** to end the session early. The task shuts itself down after one hour and ECS leaves it stopped until the next request.
+After publishing an image, CI registers an ECS task definition pinned to the ECR image digest. In GitHub Actions, run **Identity Service test environment** on `master` and select **start** to launch the latest registered release. GitHub displays the HTTPS health URL and the ECS Exec command after the public health check passes. Select **stop** to end the session early. The task shuts itself down after one hour and ECS leaves it stopped until the next request.
 
-The test environment uses one 0.25 vCPU, 1 GB Linux Fargate task. Its security group has zero inbound rules. The task gets a temporary public IP for outbound access to ECR, AWS Systems Manager, and the external PostgreSQL server. Run requests inside the container against `http://127.0.0.1:8081` through ECS Exec. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI to use ECS Exec from your terminal.
+The test environment uses one 0.25 vCPU, 1 GB Linux Fargate task. API Gateway routes `GET /actuator/health` over a VPC Link to the task's private IP in Cloud Map. The task accepts inbound traffic on port 8081 only from the VPC Link's security group. EventBridge removes the Cloud Map registration when the task stops. The task gets a temporary public IP for outbound access to ECR, AWS Systems Manager, and the external PostgreSQL server. Use ECS Exec to test registration and login inside the container against `http://127.0.0.1:8081`. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) to use ECS Exec from your terminal.
 
 Before the first test session, bootstrap a dedicated PostgreSQL database with the roles and grants described in [the local database initialization script](infrastructure/docker/postgres/init.sql). Create these **Standard SecureString** parameters in SSM Parameter Store in `ap-south-1`, under `/stream-forge/test/identity/`:
 
@@ -16,7 +16,7 @@ Before the first test session, bootstrap a dedicated PostgreSQL database with th
 - `IDENTITY_DB_USER` and `IDENTITY_DB_PASSWORD` for the application role
 - `IDENTITY_MIGRATION_USER` and `IDENTITY_MIGRATION_PASSWORD` for the Flyway role
 
-The [CloudFormation template](infrastructure/aws/identity-test.yml) defines the cluster, security group, three-day log retention, and roles. `AWS_ECS_TEST_ROLE_ARN` and `ECS_TEST_CONFIG` connect the GitHub workflows to that stack. Use the `personal01` AWS profile for local administration. GitHub uses OIDC to assume a separate deployment role.
+The [CloudFormation template](infrastructure/aws/identity-test.yml) defines the ECS cluster, health API, service discovery, security groups, three-day log retention, and roles. `AWS_ECS_TEST_ROLE_ARN` and `ECS_TEST_CONFIG` connect the GitHub workflows to that stack. Use the `personal01` AWS profile for local administration. GitHub uses OIDC to assume a separate deployment role.
 
 To require a successful build before merging and publish only through merges, protect `master` with a GitHub branch ruleset. Require pull requests and the **Build and test** status check, and restrict bypasses for direct pushes.
 
