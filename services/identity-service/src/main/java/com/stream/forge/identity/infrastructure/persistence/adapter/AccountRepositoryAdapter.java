@@ -55,12 +55,21 @@ public class AccountRepositoryAdapter implements AccountRepository {
     try {
       return mapper.toDomain(accounts.saveAndFlush(entity));
     } catch (DataIntegrityViolationException exception) {
-      if (exception.getCause() instanceof ConstraintViolationException violation
-          && "uk_accounts_email".equals(violation.getConstraintName())) {
+      if (isDuplicateEmail(exception)) {
         throw new DuplicateAccountEmailException(exception);
       }
       throw exception;
     }
+  }
+
+  private static boolean isDuplicateEmail(Throwable failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof ConstraintViolationException violation) {
+        return "23505".equals(violation.getSQLState())
+            && "uk_accounts_email".equals(violation.getConstraintName());
+      }
+    }
+    return false;
   }
 
   @Override

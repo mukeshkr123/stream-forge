@@ -54,13 +54,17 @@ public class CreateAccountUseCase {
   }
 
   private static void validateAccountData(EmailAddress emailAddress, String encodedCredential) {
-    if (emailAddress == null || !EMAIL_FORMAT.matcher(emailAddress.value()).matches()
-        || emailAddress.value().codePointCount(0, emailAddress.value().length()) > MAX_EMAIL_LENGTH) {
-      throw new IllegalArgumentException("A valid email address of at most 254 characters is required");
-    }
+    validateEmail(emailAddress);
 
     if (encodedCredential == null || encodedCredential.isBlank()) {
       throw new IllegalArgumentException("An encoded credential is required");
+    }
+  }
+
+  static void validateEmail(EmailAddress emailAddress) {
+    if (emailAddress == null || !EMAIL_FORMAT.matcher(emailAddress.value()).matches()
+        || emailAddress.value().codePointCount(0, emailAddress.value().length()) > MAX_EMAIL_LENGTH) {
+      throw new IllegalArgumentException("A valid email address of at most 254 characters is required");
     }
   }
 }

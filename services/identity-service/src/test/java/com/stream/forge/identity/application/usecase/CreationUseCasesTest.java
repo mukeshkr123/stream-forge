@@ -28,6 +28,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -35,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.stream.forge.identity.application.exception.AccountNotActiveException;
 import com.stream.forge.identity.application.exception.AccountNotFoundException;
 import com.stream.forge.identity.application.exception.ProfileLimitReachedException;
+import com.stream.forge.identity.application.security.InvalidAuthInputException;
 import com.stream.forge.identity.application.usecase.CreateAccountUseCase.InitialProfile;
 import com.stream.forge.identity.domain.exception.DuplicateAccountEmailException;
 import com.stream.forge.identity.domain.model.Account;
@@ -46,6 +50,7 @@ import com.stream.forge.identity.domain.repository.ProfileRepository;
 import com.stream.forge.identity.domain.valueobject.AccountId;
 import com.stream.forge.identity.domain.valueobject.EmailAddress;
 import com.stream.forge.identity.domain.valueobject.ProfileName;
+import com.stream.forge.identity.infrastructure.security.IdentityPrincipal;
 import com.stream.forge.identity.testing.PostgresTestConfiguration;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -54,11 +59,21 @@ import com.stream.forge.identity.testing.PostgresTestConfiguration;
 class CreationUseCasesTest {
 
   private static final String ENCODED_CREDENTIAL = "encoded-test-credential";
+  private static final String VALID_PASSWORD = "a sample registration password";
 
   private final EmailAddress email = new EmailAddress(UUID.randomUUID() + "@example.test");
 
   @Autowired
   private CreateAccountUseCase createAccount;
+
+  @Autowired
+  private RegisterAccountUseCase registerAccount;
+
+  @Autowired
+  private VerifyCredentialsUseCase verifyCredentials;
+
+  @Autowired
+  private PasswordEncoder passwordEncoder;
 
   @Autowired
   private CreateProfileUseCase createProfile;
@@ -85,6 +100,82 @@ class CreationUseCasesTest {
         WHERE account_id IN (SELECT id FROM identity.accounts WHERE canonical_email = ?)
         """, email.value());
     jdbc.update("DELETE FROM identity.accounts WHERE canonical_email = ?", email.value());
+  }
+
+  @Test
+  void shouldRegisterWithACanonicalEmailAndAnArgon2idPasswordHash() {
+    registerAccount.execute(" " + email.value().toUpperCase(Locale.ROOT) + " ", VALID_PASSWORD);
+
+    assertEquals(AccountStatus.ACTIVE, accounts.findByEmail(email).orElseThrow().getStatus());
+    String storedHash = jdbc.queryForObject(
+        "SELECT password_hash FROM identity.accounts WHERE canonical_email = ?", String.class, email.value());
+    assertTrue(storedHash.startsWith("{argon2id}"));
+    assertTrue(passwordEncoder.matches(VALID_PASSWORD, storedHash));
+  }
+
+  @Test
+  void shouldAcceptDuplicateRegistrationWithoutChangingTheAccountOrPassword() {
+    registerAccount.execute(email.value(), VALID_PASSWORD);
+    AccountId originalId = accounts.findByEmail(email).orElseThrow().getAccountId();
+
+    registerAccount.execute(" " + email.value().toUpperCase(Locale.ROOT) + " ",
+        "a different registration password");
+
+    assertEquals(originalId, accounts.findByEmail(email).orElseThrow().getAccountId());
+    String storedHash = jdbc.queryForObject(
+        "SELECT password_hash FROM identity.accounts WHERE canonical_email = ?", String.class, email.value());
+    assertTrue(passwordEncoder.matches(VALID_PASSWORD, storedHash));
+  }
+
+  @Test
+  void shouldRejectAnInvalidPasswordWithoutCreatingAnAccount() {
+    assertThrows(InvalidAuthInputException.class, () -> registerAccount.execute(email.value(), "short"));
+
+    assertTrue(accounts.findByEmail(email).isEmpty());
+  }
+
+  @Test
+  void shouldValidateTheEmailBeforeThePassword() {
+    var exception = assertThrows(InvalidAuthInputException.class,
+        () -> registerAccount.execute("missing-at-sign", "short"));
+
+    assertEquals("A valid email address of at most 254 characters is required", exception.getCause().getMessage());
+  }
+
+  @Test
+  void shouldAuthenticateAnExistingShortPasswordAndReturnTheAccountIdentity() {
+    String legacyPassword = "short";
+    Account account = createAccount.execute(email, passwordEncoder.encode(legacyPassword));
+
+    var authentication = verifyCredentials.execute(" " + email.value().toUpperCase(Locale.ROOT) + " ",
+        legacyPassword);
+
+    assertTrue(authentication.isAuthenticated());
+    var principal = assertInstanceOf(IdentityPrincipal.class, authentication.getPrincipal());
+    assertEquals(account.getAccountId().value(), principal.getAccountId());
+    assertEquals(email.value(), principal.getUsername());
+  }
+
+  @Test
+  void shouldReportTheSameBadCredentialsForWrongPasswordsAndUnknownEmails() {
+    registerAccount.execute(email.value(), VALID_PASSWORD);
+
+    var wrongPassword = assertThrows(BadCredentialsException.class,
+        () -> verifyCredentials.execute(email.value(), "wrong password"));
+    var unknownEmail = assertThrows(BadCredentialsException.class,
+        () -> verifyCredentials.execute("unknown-" + email.value(), VALID_PASSWORD));
+
+    assertEquals(wrongPassword.getMessage(), unknownEmail.getMessage());
+  }
+
+  @Test
+  void shouldRejectAuthenticationForASuspendedAccount() {
+    registerAccount.execute(email.value(), VALID_PASSWORD);
+    Account account = accounts.findByEmail(email).orElseThrow();
+    account.suspend(clock.instant());
+    accounts.update(account);
+
+    assertThrows(DisabledException.class, () -> verifyCredentials.execute(email.value(), VALID_PASSWORD));
   }
 
   @Test

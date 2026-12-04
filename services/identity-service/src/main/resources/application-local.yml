@@ -1,4 +1,10 @@
 spring:
+  config:
+    # Maven runs the service from its module directory.
+    import:
+      - 'optional:file:../../.env[.properties]'
+      - 'optional:file:./.env[.properties]'
+
   datasource:
     url: ${IDENTITY_DB_URL}
     username: ${IDENTITY_DB_USER}

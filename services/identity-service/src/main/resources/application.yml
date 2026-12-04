@@ -2,6 +2,10 @@ spring:
   application:
     name: identity-service
 
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+
   jpa:
     open-in-view: false
     hibernate:
@@ -19,9 +23,17 @@ spring:
 
 server:
   port: 8081
+  address: 127.0.0.1
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health
+  endpoint:
+    health:
+      show-details: never
