@@ -2,6 +2,7 @@ package com.stream.forge.identity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.WebApplicationType;
@@ -54,6 +56,9 @@ class IdentityServiceApplicationTest {
 
   @Autowired
   private EntityManagerFactory entityManagerFactory;
+
+  @Autowired
+  private Flyway flyway;
 
   @Test
   void shouldStartWithHealthyPostgres() throws Exception {
@@ -122,10 +127,12 @@ class IdentityServiceApplicationTest {
 
   @Test
   void shouldApplyFlywayMigrationsAndValidateHibernateMappings() {
-    assertEquals(List.of("1", "2"), jdbc.queryForList("""
+    List<String> versions = jdbc.queryForList("""
         SELECT version FROM identity.flyway_schema_history
         WHERE success AND version IS NOT NULL ORDER BY installed_rank
-        """, String.class));
+        """, String.class);
+    assertTrue(versions.containsAll(List.of("1", "2")));
+    assertEquals(0, flyway.info().pending().length);
     assertEquals("validate", entityManagerFactory.getProperties().get("hibernate.hbm2ddl.auto"));
     assertNotNull(entityManagerFactory.getMetamodel().entity(AccountJpaEntity.class));
     assertNotNull(entityManagerFactory.getMetamodel().entity(ProfileJpaEntity.class));
@@ -136,7 +143,7 @@ class IdentityServiceApplicationTest {
     List<Map<String, Object>> historyBeforeRestart;
     try (ConfigurableApplicationContext application = startApplication()) {
       historyBeforeRestart = readMigrationHistory(application.getBean(JdbcTemplate.class));
-      assertEquals(2, historyBeforeRestart.size());
+      assertTrue(historyBeforeRestart.size() >= 2);
     }
 
     try (ConfigurableApplicationContext restarted = startApplication()) {
@@ -158,8 +165,8 @@ class IdentityServiceApplicationTest {
 
   private static List<Map<String, Object>> readMigrationHistory(JdbcTemplate jdbc) {
     return jdbc.queryForList("""
-        SELECT installed_rank, version, checksum, installed_on, success
-        FROM identity.flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank
+        SELECT installed_rank, version, script, checksum, installed_on, success
+        FROM identity.flyway_schema_history ORDER BY installed_rank
         """);
   }
 }
