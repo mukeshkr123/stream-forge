@@ -28,6 +28,19 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Check that existing versioned Flyway migrations are unchanged
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          changed=$(git diff --name-only --no-renames --diff-filter=DMT "$PR_BASE_SHA" HEAD -- \
+            ':(glob)services/identity-service/src/main/resources/db/migration/V*__*.sql')
+          if [[ -n "$changed" ]]; then
+            printf 'Add a new versioned Flyway migration instead of changing or removing these files:\n%s\n' "$changed" >&2
+            exit 1
+          fi
+
       - name: Build and run tests
         run: ./mvnw --batch-mode --no-transfer-progress verify
 
@@ -95,13 +108,13 @@ jobs:
           printf 'Published %s\n\nDigest %s\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
-    name: Register the ECS test release
+    name: Deploy and verify the ECS test release
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     concurrency:
-      group: identity-ecs-release-master
-      cancel-in-progress: false
+      group: identity-ecs-test-session
+      queue: max
     permissions:
       contents: read
       id-token: write
@@ -118,7 +131,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_ECS_TEST_ROLE_ARN }}
           role-session-name: identity-ecs-release-${{ github.run_id }}
 
-      - name: Register a task definition pinned to the image digest
+      - name: Deploy the tested image and verify Flyway startup
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ needs.publish.outputs.image }}
@@ -142,5 +155,4 @@ jobs:
 
           revision=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/identity-test-task.json" \
             --query 'taskDefinition.taskDefinitionArn' --output text)
-          printf 'Registered %s. Start it with the **Identity Service test environment** workflow.\n' \
-            "$revision" >> "$GITHUB_STEP_SUMMARY"
+          bash infrastructure/aws/identity-test-session.sh deploy "$revision"

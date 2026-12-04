@@ -9,7 +9,10 @@
     {
       "name": "identity-service",
       "essential": true,
-      "entryPoint": ["timeout", "--kill-after=30s", "60m", "java", "-jar", "/app/app.jar"],
+      "entryPoint": ["/bin/sh", "-ec"],
+      "command": [
+        "deadline=${IDENTITY_TEST_EXPIRES_AT:-$(($(date +%s) + 3600))}\nremaining=$((deadline - $(date +%s)))\nif [ \"$remaining\" -le 0 ]; then exit 0; fi\nexec timeout --kill-after=30s \"${remaining}s\" java -jar /app/app.jar"
+      ],
       "linuxParameters": {"initProcessEnabled": true},
       "portMappings": [{"containerPort": 8081}],
       "environment": [
