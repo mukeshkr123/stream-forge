@@ -4,6 +4,20 @@
 
 GitHub Actions runs `./mvnw --batch-mode --no-transfer-progress verify` with Java 21 on pull requests targeting `master` and on pushes to `master`. The GitHub-hosted runner provides Docker for the PostgreSQL integration tests. After a successful `master` build, the workflow packages the tested Identity Service JAR into a container and pushes it to private Amazon ECR with the full commit SHA as its tag.
 
+### On-demand AWS test environment
+
+After publishing an image, CI registers an ECS task definition pinned to the ECR image digest. In GitHub Actions, run **Identity Service test environment** on `master` and select **start** to launch the latest registered release. GitHub displays the ECS Exec command when the task is healthy. Select **stop** to end the session early. The task shuts itself down after one hour and ECS leaves it stopped until the next request.
+
+The test environment uses one 0.25 vCPU, 1 GB Linux Fargate task. Its security group has zero inbound rules. The task gets a temporary public IP for outbound access to ECR, AWS Systems Manager, and the external PostgreSQL server. Run requests inside the container against `http://127.0.0.1:8081` through ECS Exec. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI to use ECS Exec from your terminal.
+
+Before the first test session, bootstrap a dedicated PostgreSQL database with the roles and grants described in [the local database initialization script](infrastructure/docker/postgres/init.sql). Create these **Standard SecureString** parameters in SSM Parameter Store in `ap-south-1`, under `/stream-forge/test/identity/`:
+
+- `IDENTITY_DB_URL` with the external JDBC URL and the provider’s TLS settings
+- `IDENTITY_DB_USER` and `IDENTITY_DB_PASSWORD` for the application role
+- `IDENTITY_MIGRATION_USER` and `IDENTITY_MIGRATION_PASSWORD` for the Flyway role
+
+The [CloudFormation template](infrastructure/aws/identity-test.yml) defines the cluster, security group, three-day log retention, and roles. `AWS_ECS_TEST_ROLE_ARN` and `ECS_TEST_CONFIG` connect the GitHub workflows to that stack. Use the `personal01` AWS profile for local administration. GitHub uses OIDC to assume a separate deployment role.
+
 To require a successful build before merging and publish only through merges, protect `master` with a GitHub branch ruleset. Require pull requests and the **Build and test** status check, and restrict bypasses for direct pushes.
 
 ### Configure AWS and GitHub

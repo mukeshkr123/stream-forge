@@ -1,0 +1,35 @@
+{
+  "family": "stream-forge-identity-test",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "256",
+  "memory": "1024",
+  "runtimePlatform": {"cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX"},
+  "containerDefinitions": [
+    {
+      "name": "identity-service",
+      "essential": true,
+      "entryPoint": ["timeout", "--kill-after=30s", "60m", "java", "-jar", "/app/app.jar"],
+      "linuxParameters": {"initProcessEnabled": true},
+      "environment": [{"name": "SPRING_PROFILES_ACTIVE", "value": "local"}],
+      "secrets": [
+        {"name": "IDENTITY_DB_URL", "valueFrom": "/stream-forge/test/identity/IDENTITY_DB_URL"},
+        {"name": "IDENTITY_DB_USER", "valueFrom": "/stream-forge/test/identity/IDENTITY_DB_USER"},
+        {"name": "IDENTITY_DB_PASSWORD", "valueFrom": "/stream-forge/test/identity/IDENTITY_DB_PASSWORD"},
+        {"name": "IDENTITY_MIGRATION_USER", "valueFrom": "/stream-forge/test/identity/IDENTITY_MIGRATION_USER"},
+        {"name": "IDENTITY_MIGRATION_PASSWORD", "valueFrom": "/stream-forge/test/identity/IDENTITY_MIGRATION_PASSWORD"}
+      ],
+      "healthCheck": {
+        "command": ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8081/actuator/health"],
+        "interval": 15,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 60
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {"awslogs-stream-prefix": "ecs"}
+      }
+    }
+  ]
+}

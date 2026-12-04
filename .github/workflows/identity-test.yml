@@ -1,0 +1,87 @@
+name: Identity Service test environment
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Start for up to one hour, or stop early
+        type: choice
+        options: [start, stop]
+        default: start
+
+permissions: {}
+
+concurrency:
+  group: identity-ecs-test-session
+  cancel-in-progress: false
+
+jobs:
+  test-environment:
+    name: Manage the ECS test task
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+    steps:
+      - name: Assume AWS test deployment role via OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ECS_TEST_ROLE_ARN }}
+          role-session-name: identity-ecs-session-${{ github.run_id }}
+
+      - name: Start or stop the test task
+        env:
+          OPERATION: ${{ inputs.operation }}
+          ECS_TEST_CONFIG: ${{ vars.ECS_TEST_CONFIG }}
+        run: |
+          cluster=$(jq -er '.cluster' <<< "$ECS_TEST_CONFIG")
+          active=$(aws ecs list-tasks --cluster "$cluster" --desired-status RUNNING --output json)
+          mapfile -t tasks < <(jq -r '.taskArns[]' <<< "$active")
+
+          if [[ "$OPERATION" == stop ]]; then
+            for task in "${tasks[@]}"; do
+              aws ecs stop-task --cluster "$cluster" --task "$task" --reason 'Test session ended manually' >/dev/null
+            done
+            printf 'Requested shutdown for %d task(s).\n' "${#tasks[@]}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if (( ${#tasks[@]} != 0 )); then
+            printf 'A test task already exists.\n\n%s\n' "${tasks[0]}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          network=$(jq -c '{awsvpcConfiguration: {
+            subnets: .subnets, securityGroups: [.securityGroup], assignPublicIp: "ENABLED"
+          }}' <<< "$ECS_TEST_CONFIG")
+          response=$(aws ecs run-task --cluster "$cluster" --task-definition stream-forge-identity-test \
+            --launch-type FARGATE --count 1 --enable-execute-command --network-configuration "$network" \
+            --client-token "identity-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+          if ! task=$(jq -er '.tasks[0].taskArn' <<< "$response"); then
+            jq -c '.failures' <<< "$response" >&2
+            exit 1
+          fi
+
+          for ((attempt = 1; attempt <= 30; attempt++)); do
+            status=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)
+            if [[ $(jq -r '.lastStatus' <<< "$status") == STOPPED ]]; then
+              jq -c '{stoppedReason, containers: [.containers[] | {name, reason, exitCode}]}' <<< "$status" >&2
+              exit 1
+            fi
+            if jq -e '.healthStatus == "HEALTHY" and any(.containers[].managedAgents[]?;
+              .name == "ExecuteCommandAgent" and .lastStatus == "RUNNING")' <<< "$status" >/dev/null; then
+              {
+                printf 'Healthy test task %s (automatically stops after one hour).\n\n' "$task"
+                printf '~~~sh\naws ecs execute-command --profile personal01 --region %s --cluster %s --task %s --container identity-service --interactive --command /bin/bash\n~~~\n' \
+                  "$AWS_REGION" "$cluster" "$task"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 8
+          done
+
+          aws ecs stop-task --cluster "$cluster" --task "$task" --reason 'Test task did not become ready' >/dev/null
+          echo 'The test task did not become healthy with ECS Exec ready.' >&2
+          exit 1
