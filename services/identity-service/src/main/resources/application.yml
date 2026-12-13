@@ -2,6 +2,11 @@ spring:
   application:
     name: identity-service
 
+identity:
+  jwt:
+    private-key: file:${IDENTITY_JWT_PRIVATE_KEY}
+    public-key: file:${IDENTITY_JWT_PUBLIC_KEY}
+
   jackson:
     deserialization:
       fail-on-unknown-properties: true
